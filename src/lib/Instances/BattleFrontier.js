@@ -21,6 +21,8 @@ class AutomationBattleFrontier
     static tracker = null;
     static rows = {};
     static ready = false;
+    static lastOak = 0;
+    static lastTracker = 0;
 
     static initialize(step)
     {
@@ -115,7 +117,7 @@ class AutomationBattleFrontier
         if (cached && Date.now() - cached.at < 30000) return cached.plan;
         // Native type-pair attack calculation, weighted by base-species encounter distribution.
         const groups = new Map();
-        for (const p of pokemonMap)
+        for (const p of pokemonMap.filter(p => p.id > 0))
         {
             if (!(p.id > 0) || p.nativeRegion < 0 || p.nativeRegion > player.highestRegion()) continue;
             const id = Math.floor(p.id);
@@ -158,7 +160,7 @@ class AutomationBattleFrontier
             const duration = 3 * averageHits * tick;
             if (!Number.isFinite(duration) || duration >= GameConstants.GYM_TIME / 1000 || unsafeWeight > .02) break;
             elapsed += duration;
-            eggs += 3 * Math.round(Number(Math.sqrt(stage).toFixed(2)) * multiplier);
+            eggs += 3 * Math.round(Number(Math.sqrt(MapHelper.normalizeRoute(stage, GameConstants.Region.none)).toFixed(2)) * multiplier);
             gems += 3 * Math.ceil(stage / 80) * gemWeight;
             const bp = Math.round(stage * Math.max(1, stage / 100));
             const reward = mode === "eggs" ? eggs : mode === "gems" ? gems : bp;
@@ -229,6 +231,7 @@ class AutomationBattleFrontier
 
     static stop(leave)
     {
+        if (this.owner && this.session) this.session.end = Date.now();
         this.owner = null;
         this.plan = null;
         this.syncButton(false);
@@ -249,9 +252,10 @@ class AutomationBattleFrontier
         BattleFrontierBattle.defeatPokemon = function (...args)
         {
             const session = module.owner && module.session;
+            if (!session) return defeat.apply(this, args);
             const stage = BattleFrontierRunner.stage();
             const before = App.game.statistics.totalGemsGained();
-            const steps = Math.round(Number(Math.sqrt(stage).toFixed(2)) * App.game.breeding.multiplier.getBonus("eggStep"));
+            const steps = Math.round(Number(Math.sqrt(MapHelper.normalizeRoute(stage, GameConstants.Region.none)).toFixed(2)) * App.game.breeding.multiplier.getBonus("eggStep"));
             const result = defeat.apply(this, args);
             if (session)
             {
@@ -319,7 +323,7 @@ class AutomationBattleFrontier
         }
         if (this.owner)
         {
-            this.applyOak();
+            if (Date.now() - this.lastOak >= 5000) { this.lastOak = Date.now(); this.applyOak(); }
             if (this.mode !== "max" && !this.plan)
                 this.plan = this.estimate(this.mode, this.gemType);
             if (BattleFrontierRunner.started())
@@ -339,13 +343,13 @@ class AutomationBattleFrontier
                 BattleFrontierRunner.start(true);
             }
         }
-        this.updateTracker();
+        if (Date.now() - this.lastTracker >= 1000) { this.lastTracker = Date.now(); this.updateTracker(); }
     }
 
     static updateTracker()
     {
         if (!this.session) return;
-        const s = this.session, seconds = Math.max(1, (Date.now() - s.start) / 1000);
+        const s = this.session, seconds = Math.max(1, ((s.end ?? Date.now()) - s.start) / 1000);
         const fmt = n => Math.round(n).toLocaleString();
         const rate = n => fmt(n * 3600 / seconds);
         const values = { "Mode": (this.owner ? this.modes[this.mode] : "Stopped"),
