@@ -23,6 +23,10 @@ class AutomationBattleFrontier
     static ready = false;
     static lastOak = 0;
     static lastTracker = 0;
+    static yielding = false;
+    static temporaryQueue = new Set();
+    static yieldStage = 0;
+    static lastQueueFill = 0;
 
     static initialize(step)
     {
@@ -77,7 +81,7 @@ class AutomationBattleFrontier
             const body = document.createElement("div");
             Object.assign(body.style, { padding: "6px 10px", maxHeight: "40vh", overflowY: "auto" });
             details.appendChild(body);
-            for (const name of ["Mode","Current stage","Target stage","Highest stage","Completed runs","Retries",
+            for (const name of ["Mode","Current stage","Target stage","Highest stage","Completed runs","Retries","Phase","Temporary queued",
                 "Session time","BP earned","BP/hour","Egg steps","Egg steps/hour","Gems earned","Gems/hour","Money earned","Money/hour"])
             {
                 const row = document.createElement("div");
@@ -164,8 +168,9 @@ class AutomationBattleFrontier
             gems += 3 * Math.ceil(stage / 80) * gemWeight;
             const bp = Math.round(stage * Math.max(1, stage / 100));
             const reward = mode === "eggs" ? eggs : mode === "gems" ? gems : bp;
-            const rate = reward / (elapsed + .5);
-            if (!best || rate > best.rate) best = { town: town.name, stage, rate, bp, eggs, gems, seconds: elapsed + .5 };
+            const resetTime = GameConstants.GYM_TIME / 1000 + .5;
+            const rate = reward / (elapsed + resetTime);
+            if (!best || rate > best.rate) best = { town: town.name, stage, rate, bp, eggs, gems, seconds: elapsed + resetTime };
         }
         this.cache.set(key, { at: Date.now(), plan: best });
         return best;
@@ -185,6 +190,7 @@ class AutomationBattleFrontier
     {
         mode = this.modes[mode] ? mode : "bp";
         if (this.owner === owner && this.mode === mode && this.gemType === gemType) return;
+        this.restoreQueue();
         this.owner = owner;
         this.mode = mode;
         this.gemType = gemType;
@@ -231,6 +237,7 @@ class AutomationBattleFrontier
 
     static stop(leave)
     {
+        this.restoreQueue();
         if (this.owner && this.session) this.session.end = Date.now();
         this.owner = null;
         this.plan = null;
@@ -244,6 +251,48 @@ class AutomationBattleFrontier
     }
 
     static ForceStop() { this.stop(true); }
+
+    static restoreQueue()
+    {
+        const breeding = App.game.breeding;
+        if (this.temporaryQueue.size && breeding?.queueList)
+        {
+            // Remove only entries we inserted, leaving the player's own queue intact.
+            for (let i = breeding.queueList().length - 1; i >= 0; i--)
+            {
+                const entry = breeding.queueList()[i];
+                if (entry[0] === EggType.Pokemon && this.temporaryQueue.has(entry[1])) breeding.removeFromQueue(i);
+            }
+        }
+        this.temporaryQueue.clear();
+        this.yielding = false;
+        this.yieldStage = 0;
+        this.lastQueueFill = 0;
+    }
+
+    static fillYieldQueue()
+    {
+        const breeding = App.game.breeding;
+        if (!breeding.canAccess() || !breeding.hasFreeQueueSlot()) return;
+        const enemy = BattleFrontierBattle.enemyPokemon();
+        const party = App.game.party;
+        // Rank by actual contribution against the current Frontier opponent.
+        // Queue-only: do not intentionally put Pokémon into active egg slots.
+        const candidates = party.partyPokemonActiveInSubRegion(GameConstants.Region.none, player.subregion)
+            .filter(p => !p.breeding && p.level === 100)
+            .map(p => ({ p, damage: party.calculateOnePokemonAttack(p,
+                enemy?.type1 ?? PokemonType.None, enemy?.type2 ?? PokemonType.None,
+                GameConstants.Region.none, true, false, false, WeatherType.Clear) }))
+            .sort((a, b) => b.damage - a.damage);
+        for (const { p } of candidates)
+        {
+            if (!breeding.hasFreeQueueSlot()) break;
+            // TypeScript private method is a normal runtime method in v0.10.26.
+            // It uses native queue insertion and sets breeding=true; no attack values are edited.
+            if (typeof breeding.addPokemonToQueue !== "function") break;
+            if (breeding.addPokemonToQueue(p)) this.temporaryQueue.add(p.id);
+        }
+    }
 
     static installHooks()
     {
@@ -269,17 +318,8 @@ class AutomationBattleFrontier
         {
             if (!module.owner || !this.started()) return lost.apply(this, args);
             const stage = this.stage();
-            if (module.mode === "max" && !module.intentional)
-            {
-                if (stage !== module.retryStage) { module.retryStage = stage; module.retries = 0; }
-                if (module.retries < 2)
-                {
-                    module.retries++;
-                    module.intentional = true;
-                    try { this.end(); } finally { module.intentional = false; }
-                    return;
-                }
-            }
+            // The native timeout always runs to completion and pays its own rewards.
+            if (module.mode === "max") module.retries++;
             const session = module.session;
             const bp = App.game.statistics.totalBattlePoints(), money = App.game.statistics.totalMoney();
             module.intentional = true;
@@ -293,7 +333,8 @@ class AutomationBattleFrontier
                     session.bp += App.game.statistics.totalBattlePoints() - bp;
                     session.money += App.game.statistics.totalMoney() - money;
                 }
-                if (module.mode === "max")
+                module.restoreQueue();
+                if (module.mode === "max" && module.retries >= 3)
                 {
                     const fallback = Automation.Utils.LocalStorage.getValue(module.Settings.Fallback);
                     module.mode = ["bp","eggs","gems"].includes(fallback) ? fallback : "bp";
@@ -330,16 +371,18 @@ class AutomationBattleFrontier
             {
                 if (this.mode !== "max" && this.plan && BattleFrontierRunner.stage() > this.plan.stage)
                 {
-                    this.intentional = true;
-                    try { BattleFrontierRunner.battleLost(); } finally { this.intentional = false; }
+                    if (!this.yielding) { this.yielding = true; this.yieldStage = BattleFrontierRunner.stage(); }
+                    if (Date.now() - this.lastQueueFill >= 1000)
+                    {
+                        this.lastQueueFill = Date.now();
+                        this.fillYieldQueue();
+                    }
                 }
             }
             else
             {
-                // Native start(true) resumes checkpoint for progression retries.
-                // Farming starts fresh after native payout resets checkpoint.
-                if (this.mode !== "max" && BattleFrontierRunner.checkpoint() > 1)
-                    BattleFrontierRunner.checkpoint(1);
+                this.restoreQueue();
+                // Native loss resets the checkpoint. A pre-existing manual checkpoint is resumed.
                 BattleFrontierRunner.start(true);
             }
         }
@@ -355,7 +398,9 @@ class AutomationBattleFrontier
         const values = { "Mode": (this.owner ? this.modes[this.mode] : "Stopped"),
             "Current stage": fmt(BattleFrontierRunner.stage()), "Target stage": this.mode === "max" ? "Highest possible" : this.plan?.stage ?? "-",
             "Highest stage": fmt(App.game.statistics.battleFrontierHighestStageCompleted()),
-            "Completed runs": fmt(s.runs), "Retries": this.retries + "/2",
+            "Completed runs": fmt(s.runs), "Retries": Math.min(this.retries, 2) + "/2",
+            "Phase": this.yielding ? "Waiting for natural defeat" : this.owner ? "Fighting" : "Stopped",
+            "Temporary queued": fmt(this.temporaryQueue.size),
             "Session time": [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60].map(n => String(n).padStart(2,"0")).join(":"),
             "BP earned": fmt(s.bp), "BP/hour": rate(s.bp), "Egg steps": fmt(s.eggs), "Egg steps/hour": rate(s.eggs),
             "Gems earned": fmt(s.gems), "Gems/hour": rate(s.gems), "Money earned": fmt(s.money), "Money/hour": rate(s.money) };
