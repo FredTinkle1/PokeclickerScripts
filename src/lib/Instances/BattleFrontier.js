@@ -1,152 +1,361 @@
 /**
- * @class The AutomationBattleFrontier regroups the 'Battle Frontier Auto Fight' functionalities
+ * TINKLE AUTOMATION: foreground Battle Frontier optimizer.
+ * Native combat and reward functions remain authoritative.
  */
- class AutomationBattleFrontier
+class AutomationBattleFrontier
 {
-    static Settings = { FeatureEnabled: "BattleFrontier-FightEnabled" };
+    static Settings = { FeatureEnabled: "BattleFrontier-FightEnabled", Mode: "BattleFrontier-Mode",
+        Fallback: "BattleFrontier-Fallback", Oak: "BattleFrontier-Oak" };
+    static modes = { bp: "Battle Points", eggs: "Egg Steps", gems: "Gems", max: "Maximum Stage" };
+    static owner = null;
+    static mode = "bp";
+    static gemType = null;
+    static plan = null;
+    static session = null;
+    static timer = null;
+    static retries = 0;
+    static retryStage = 0;
+    static intentional = false;
+    static cache = new Map();
+    static panel = null;
+    static tracker = null;
+    static rows = {};
+    static ready = false;
 
-    /**
-     * @brief Builds the menu
-     *
-     * @param initStep: The current automation init step
-     */
-    static initialize(initStep)
+    static initialize(step)
     {
-        if (initStep == Automation.InitSteps.BuildMenu)
+        const S = this.Settings, storage = Automation.Utils.LocalStorage;
+        if (step === Automation.InitSteps.BuildMenu)
         {
-            // Hide the Battle Frontier fight panel by default
-            const title = '<img src="assets/images/npcs/Crush Kin.png" height="20px" style="position:relative; bottom: 3px; transform: scaleX(-1);">'
-                        +     '&nbsp;Battle Frontier&nbsp;'
-                        + '<img src="assets/images/npcs/Crush Kin.png" height="20px" style="position:relative; bottom: 3px;">';
-            const panelContainer = Automation.Menu.addCategory("battleFrontierFightButtons", title);
+            storage.setDefaultValue(S.Mode, "bp");
+            storage.setDefaultValue(S.Fallback, "bp");
+            storage.setDefaultValue(S.Oak, false);
+            const box = Automation.Menu.addCategory("battleFrontierFightButtons", "Battle Frontier");
+            this.panel = box.parentElement;
+            this.panel.hidden = true;
+            const button = Automation.Menu.addAutomationButton("Auto Fight", S.FeatureEnabled,
+                "Automatically runs the selected Frontier strategy.", box, true);
+            button.addEventListener("click", () => {
+                if (storage.getValue(S.FeatureEnabled) === "true") this.activate("manual", storage.getValue(S.Mode));
+                else this.stop(false);
+            });
+            const select = (label, key, keys) => {
+                const wrapper = document.createElement("div");
+                const title = document.createElement("label");
+                title.textContent = label;
+                wrapper.appendChild(title);
+                const elem = Automation.Menu.createDropDownListElement(key);
+                for (const k of keys) elem.add(new Option(this.modes[k], k));
+                elem.value = keys.includes(storage.getValue(key)) ? storage.getValue(key) : keys[0];
+                elem.onchange = () => {
+                    storage.setValue(key, elem.value);
+                    if (key === S.Mode && this.owner === "manual") this.activate("manual", elem.value);
+                };
+                wrapper.appendChild(elem);
+                box.appendChild(wrapper);
+                return elem;
+            };
+            this.modeSelect = select("Mode", S.Mode, Object.keys(this.modes));
+            this.fallbackSelect = select("Maximum Stage fallback", S.Fallback, ["bp", "eggs", "gems"]);
+            const oak = Automation.Menu.addAutomationButton("Auto Oak Items", S.Oak,
+                "Equip mode-specific Oak Items while Frontier automation is active.", box);
+            oak.addEventListener("click", () => { if (this.owner) this.applyOak(); });
+            Automation.Menu.forceAutomationState(S.FeatureEnabled, false);
 
-            this.__internal__autoBattleFrontierPanel = panelContainer.parentElement;
-            this.__internal__autoBattleFrontierPanel.hidden = true;
-
-            // Add an on/off button
-            const autoRunTooltip = "Automatically starts the Battle Frontier every time it finishes.\n"
-                                   "If a checkpoint was set, it will start at the last checkpoint.";
-            const autoRunButton =
-                Automation.Menu.addAutomationButton("Auto start", this.Settings.FeatureEnabled, autoRunTooltip, panelContainer, true);
-            autoRunButton.addEventListener("click", this.__internal__toggleBattleFrontierFight.bind(this), false);
-
-            // Disable the feature by default
-            Automation.Menu.forceAutomationState(this.Settings.FeatureEnabled, false);
+            const details = document.createElement("details");
+            details.id = "automationBattleFrontierTracker";
+            details.open = true;
+            details.hidden = true;
+            Object.assign(details.style, { width: "240px", maxWidth: "100%", background: "#444", color: "#eee",
+                border: "1px solid #aaa", borderRadius: "5px", fontSize: "12px", boxSizing: "border-box" });
+            const summary = document.createElement("summary");
+            summary.textContent = "Battle Frontier Tracker";
+            Object.assign(summary.style, { padding: "8px 10px", cursor: "pointer", fontWeight: "bold" });
+            details.appendChild(summary);
+            const body = document.createElement("div");
+            Object.assign(body.style, { padding: "6px 10px", maxHeight: "40vh", overflowY: "auto" });
+            details.appendChild(body);
+            for (const name of ["Mode","Current stage","Target stage","Highest stage","Completed runs","Retries",
+                "Session time","BP earned","BP/hour","Egg steps","Egg steps/hour","Gems earned","Gems/hour","Money earned","Money/hour"])
+            {
+                const row = document.createElement("div");
+                Object.assign(row.style, { display: "flex", justifyContent: "space-between", gap: "6px" });
+                const label = document.createElement("span"), value = document.createElement("b");
+                label.textContent = name; value.textContent = "-";
+                row.append(label, value); body.appendChild(row); this.rows[name] = value;
+            }
+            (document.getElementById("automationLeftSidebar") || document.body).appendChild(details);
+            this.tracker = details;
         }
-        else
+        else if (step === Automation.InitSteps.Finalize && !this.ready)
         {
-            // Set the div visibility and content watcher
-            setInterval(this.__internal__updateDivVisibilityAndContent.bind(this), 200); // Refresh every 0.2s
+            this.ready = true;
+            this.installHooks();
+            this.timer = setInterval(() => {
+                try { this.tick(); }
+                catch (error) { console.error("[TINKLE AUTOMATION] Frontier stopped:", error); this.stop(false); }
+            }, 250);
         }
     }
 
-    /**
-     * @brief Forces the automation to stop
-     */
-    static ForceStop()
+    static findTown()
     {
-        if (App.game.gameState != GameConstants.GameState.battleFrontier)
+        return Object.values(TownList).find(town => Automation.Utils.Route.canMoveToTown(town)
+            && town.content?.some(content => Automation.Utils.isInstanceOf(content, "BattleFrontierTownContent")
+                && content.isUnlocked()));
+    }
+
+    static estimate(mode, gemType = null)
+    {
+        const town = this.findTown();
+        if (!town || !App.game.battleFrontier?.canAccess()) return null;
+        if (mode === "gems" && !App.game.gems.canAccess()) return null;
+        const key = mode + ":" + gemType;
+        const cached = this.cache.get(key);
+        if (cached && Date.now() - cached.at < 30000) return cached.plan;
+        // Native type-pair attack calculation, weighted by base-species encounter distribution.
+        const groups = new Map();
+        for (const p of pokemonMap)
         {
-            // Nothing to do
+            if (!(p.id > 0) || p.nativeRegion < 0 || p.nativeRegion > player.highestRegion()) continue;
+            const id = Math.floor(p.id);
+            if (!groups.has(id)) groups.set(id, []);
+            groups.get(id).push(p);
+        }
+        const pairs = new Map();
+        for (const forms of groups.values())
+            for (const p of forms)
+            {
+                const t1 = p.type[0], t2 = p.type[1] ?? PokemonType.None;
+                const k = t1 + ":" + t2;
+                const pair = pairs.get(k) || { t1, t2, weight: 0 };
+                pair.weight += 1 / forms.length;
+                pairs.set(k, pair);
+            }
+        const distribution = [...pairs.values()].map(p => ({
+            ...p, weight: p.weight / Math.max(1, groups.size),
+            attack: App.game.party.calculatePokemonAttack(p.t1, p.t2, true,
+                GameConstants.Region.none, false, false, WeatherType.Clear),
+            gems: gemType === null ? 2 : (p.t1 === gemType ? (p.t2 === PokemonType.None ? 2 : 1) : 0)
+                + (p.t2 === gemType ? 1 : 0)
+        }));
+        const highest = App.game.statistics.battleFrontierHighestStageCompleted();
+        const multiplier = App.game.breeding.multiplier.getBonus("eggStep");
+        let elapsed = 0, eggs = 0, gems = 0, best = null;
+        for (let stage = 1; stage <= 10000; stage++)
+        {
+            const hp = PokemonFactory.routeHealth(stage + 10, GameConstants.Region.none);
+            const tick = GameConstants.BATTLE_FRONTIER_TICK / 1000 * (stage <= highest ? 1 : 2);
+            let averageHits = 0, unsafeWeight = 0, gemWeight = 0;
+            for (const p of distribution)
+            {
+                const hits = p.attack > 0 ? Math.ceil(hp / p.attack) : Infinity;
+                if (!Number.isFinite(hits) || hits * tick * 3 >= GameConstants.GYM_TIME / 1000)
+                    unsafeWeight += p.weight;
+                averageHits += p.weight * hits;
+                gemWeight += p.weight * p.gems;
+            }
+            const duration = 3 * averageHits * tick;
+            if (!Number.isFinite(duration) || duration >= GameConstants.GYM_TIME / 1000 || unsafeWeight > .02) break;
+            elapsed += duration;
+            eggs += 3 * Math.round(Number(Math.sqrt(stage).toFixed(2)) * multiplier);
+            gems += 3 * Math.ceil(stage / 80) * gemWeight;
+            const bp = Math.round(stage * Math.max(1, stage / 100));
+            const reward = mode === "eggs" ? eggs : mode === "gems" ? gems : bp;
+            const rate = reward / (elapsed + .5);
+            if (!best || rate > best.rate) best = { town: town.name, stage, rate, bp, eggs, gems, seconds: elapsed + .5 };
+        }
+        this.cache.set(key, { at: Date.now(), plan: best });
+        return best;
+    }
+
+    static applyOak()
+    {
+        const enabled = Automation.Utils.LocalStorage.getValue(this.Settings.Oak) === "true";
+        if (!enabled) return;
+        const items = this.mode === "eggs"
+            ? [OakItemType.Magma_Stone, OakItemType.Exp_Share, OakItemType.Shiny_Charm]
+            : [OakItemType.Exp_Share, OakItemType.Magma_Stone, OakItemType.Shiny_Charm];
+        Automation.Utils.OakItem.equipLoadout(items);
+    }
+
+    static activate(owner, mode, gemType = null)
+    {
+        mode = this.modes[mode] ? mode : "bp";
+        if (this.owner === owner && this.mode === mode && this.gemType === gemType) return;
+        this.owner = owner;
+        this.mode = mode;
+        this.gemType = gemType;
+        this.plan = null;
+        this.retries = 0;
+        this.retryStage = 0;
+        this.cache.clear();
+        this.session = { start: Date.now(), bp: 0, money: 0, eggs: 0, gems: 0, runs: 0 };
+        this.applyOak();
+        this.syncButton(true);
+    }
+
+    static syncButton(on)
+    {
+        const id = this.Settings.FeatureEnabled;
+        const button = document.getElementById(id);
+        Automation.Utils.LocalStorage.setValue(id, on);
+        if (button)
+        {
+            button.textContent = on ? "On" : "Off";
+            button.classList.toggle("btn-success", on);
+            button.classList.toggle("btn-danger", !on);
+        }
+    }
+
+    static startFocus(mode, gemType = null)
+    {
+        const town = this.findTown();
+        if (!town) return false;
+        if (App.game.gameState !== GameConstants.GameState.battleFrontier)
+        {
+            Automation.Utils.Route.moveToTown(town.name);
+            if (!Automation.Utils.Route.isPlayerInTown(town.name)) return false;
+            App.game.battleFrontier.enter();
+        }
+        this.activate("focus", mode, gemType);
+        return true;
+    }
+
+    static stopFocus()
+    {
+        if (this.owner === "focus") this.stop(true);
+    }
+
+    static stop(leave)
+    {
+        this.owner = null;
+        this.plan = null;
+        this.syncButton(false);
+        if (leave && App.game.gameState === GameConstants.GameState.battleFrontier)
+        {
+            this.intentional = true;
+            try { BattleFrontierRunner.end(); App.game.battleFrontier.leave(); }
+            finally { this.intentional = false; }
+        }
+    }
+
+    static ForceStop() { this.stop(true); }
+
+    static installHooks()
+    {
+        const module = this;
+        const defeat = BattleFrontierBattle.defeatPokemon;
+        BattleFrontierBattle.defeatPokemon = function (...args)
+        {
+            const session = module.owner && module.session;
+            const stage = BattleFrontierRunner.stage();
+            const before = App.game.statistics.totalGemsGained();
+            const steps = Math.round(Number(Math.sqrt(stage).toFixed(2)) * App.game.breeding.multiplier.getBonus("eggStep"));
+            const result = defeat.apply(this, args);
+            if (session)
+            {
+                session.eggs += steps;
+                session.gems += App.game.statistics.totalGemsGained() - before;
+            }
+            return result;
+        };
+        const lost = BattleFrontierRunner.battleLost;
+        BattleFrontierRunner.battleLost = function (...args)
+        {
+            if (!module.owner || !this.started()) return lost.apply(this, args);
+            const stage = this.stage();
+            if (module.mode === "max" && !module.intentional)
+            {
+                if (stage !== module.retryStage) { module.retryStage = stage; module.retries = 0; }
+                if (module.retries < 2)
+                {
+                    module.retries++;
+                    module.intentional = true;
+                    try { this.end(); } finally { module.intentional = false; }
+                    return;
+                }
+            }
+            const session = module.session;
+            const bp = App.game.statistics.totalBattlePoints(), money = App.game.statistics.totalMoney();
+            module.intentional = true;
+            try { return lost.apply(this, args); }
+            finally
+            {
+                module.intentional = false;
+                if (session)
+                {
+                    session.runs++;
+                    session.bp += App.game.statistics.totalBattlePoints() - bp;
+                    session.money += App.game.statistics.totalMoney() - money;
+                }
+                if (module.mode === "max")
+                {
+                    const fallback = Automation.Utils.LocalStorage.getValue(module.Settings.Fallback);
+                    module.mode = ["bp","eggs","gems"].includes(fallback) ? fallback : "bp";
+                }
+                module.plan = null;
+                module.applyOak();
+            }
+        };
+        const end = BattleFrontierRunner.end;
+        BattleFrontierRunner.end = function (...args)
+        {
+            const result = end.apply(this, args);
+            if (module.owner && !module.intentional) module.stop(false);
+            return result;
+        };
+    }
+
+    static tick()
+    {
+        const inside = App.game.gameState === GameConstants.GameState.battleFrontier;
+        this.panel.hidden = !inside;
+        if (this.tracker) this.tracker.hidden = !inside && !this.owner;
+        if (!inside)
+        {
+            if (this.owner) this.stop(false);
             return;
         }
-
-        // Stop the automation
-        this.__internal__toggleBattleFrontierFight(false);
-
-        // Exit the battle frontier
-        BattleFrontierRunner.end();
-
-        // Leave the menu
-        App.game.battleFrontier.leave();
-    }
-
-    /*********************************************************************\
-    |***    Internal members, should never be used by other classes    ***|
-    \*********************************************************************/
-
-    static __internal__autoBattleFrontierLoop = null;
-    static __internal__autoBattleFrontierPanel = null;
-
-    /**
-     * @brief Toggles the 'Battle Frontier Auto Fight' feature
-     *
-     * If the feature was enabled and it's toggled to disabled, the loop will be stopped.
-     * If the feature was disabled and it's toggled to enabled, the loop will be started.
-     *
-     * @param enable: [Optional] If a boolean is passed, it will be used to set the right state.
-     *                Otherwise, the local storage value will be used
-     */
-    static __internal__toggleBattleFrontierFight(enable)
-    {
-        // If we got the click event, use the button status
-        if ((enable !== true) && (enable !== false))
+        if (this.owner)
         {
-            enable = (Automation.Utils.LocalStorage.getValue(this.Settings.FeatureEnabled) === "true");
-        }
-
-        if (enable)
-        {
-            // Only set a loop if there is none active
-            if (this.__internal__autoBattleFrontierLoop === null)
+            this.applyOak();
+            if (this.mode !== "max" && !this.plan)
+                this.plan = this.estimate(this.mode, this.gemType);
+            if (BattleFrontierRunner.started())
             {
-                // Set auto-battleFrontier loop
-                this.__internal__autoBattleFrontierLoop =
-                    setInterval(this.__internal__battleFrontierFightLoop.bind(this), 10 * 1000); // Runs every 10 seconds
-
-                // Run the loop once immediately
-                this.__internal__battleFrontierFightLoop(true);
+                if (this.mode !== "max" && this.plan && BattleFrontierRunner.stage() > this.plan.stage)
+                {
+                    this.intentional = true;
+                    try { BattleFrontierRunner.battleLost(); } finally { this.intentional = false; }
+                }
+            }
+            else
+            {
+                // Native start(true) resumes checkpoint for progression retries.
+                // Farming starts fresh after native payout resets checkpoint.
+                if (this.mode !== "max" && BattleFrontierRunner.checkpoint() > 1)
+                    BattleFrontierRunner.checkpoint(1);
+                BattleFrontierRunner.start(true);
             }
         }
-        else
-        {
-            // Unregister the loop
-            clearInterval(this.__internal__autoBattleFrontierLoop);
-            this.__internal__autoBattleFrontierLoop = null;
-        }
+        this.updateTracker();
     }
 
-    /**
-     * @brief The Battle Frontier Auto Fight loop
-     *
-     * It will automatically start the Battle Frontier every time it finishes.
-     *
-     * @param firstRun: True if it is the initial run. In this case, the checkpoint count can legitimatly be > 1
-     */
-    static __internal__battleFrontierFightLoop(firstRun = false)
+    static updateTracker()
     {
-        // Kill the loop if the menu is not visible anymore
-        // or if the user quit manually
-        if (this.__internal__autoBattleFrontierPanel.hidden
-            || (!BattleFrontierRunner.started() && (BattleFrontierRunner.checkpoint() > 1) && !firstRun))
-        {
-            Automation.Notifications.sendWarningNotif("User action detected, turning off the automation", "Battle Frontier");
-            Automation.Menu.forceAutomationState(this.Settings.FeatureEnabled, false);
-            return;
-        }
-
-        // We are currently fighting, do not do anything
-        if (BattleFrontierRunner.started())
-        {
-            return;
-        }
-
-        // Start a new run, using the last checkpoint if available
-        BattleFrontierRunner.start(true);
-    }
-
-    /**
-     * @brief Toggle the 'Battle Frontier Auto Fight' category visibility based on the game state
-     *
-     * The category is only visible when in the Battle Frontier
-     */
-    static __internal__updateDivVisibilityAndContent()
-    {
-        // Check if we are in the Battle Frontier, hide it and disable the feature if it's not the case
-        this.__internal__autoBattleFrontierPanel.hidden = (App.game.gameState !== GameConstants.GameState.battleFrontier);
-        if (this.__internal__autoBattleFrontierPanel.hidden)
-        {
-            Automation.Menu.forceAutomationState(this.Settings.FeatureEnabled, false);
-        }
+        if (!this.session) return;
+        const s = this.session, seconds = Math.max(1, (Date.now() - s.start) / 1000);
+        const fmt = n => Math.round(n).toLocaleString();
+        const rate = n => fmt(n * 3600 / seconds);
+        const values = { "Mode": (this.owner ? this.modes[this.mode] : "Stopped"),
+            "Current stage": fmt(BattleFrontierRunner.stage()), "Target stage": this.mode === "max" ? "Highest possible" : this.plan?.stage ?? "-",
+            "Highest stage": fmt(App.game.statistics.battleFrontierHighestStageCompleted()),
+            "Completed runs": fmt(s.runs), "Retries": this.retries + "/2",
+            "Session time": [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60].map(n => String(n).padStart(2,"0")).join(":"),
+            "BP earned": fmt(s.bp), "BP/hour": rate(s.bp), "Egg steps": fmt(s.eggs), "Egg steps/hour": rate(s.eggs),
+            "Gems earned": fmt(s.gems), "Gems/hour": rate(s.gems), "Money earned": fmt(s.money), "Money/hour": rate(s.money) };
+        for (const [name, value] of Object.entries(values))
+            if (this.rows[name].textContent !== String(value)) this.rows[name].textContent = value;
     }
 }
