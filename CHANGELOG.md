@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Battle Frontier natural defeat farming
+
+**Changed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/cb81026ea48702548c926192db364254007632d3) · [Hatchery](https://github.com/FredTinkle1/PokeclickerScripts/commit/dbd458257b5e4b3a3e41592ea35c2dfd30d2c72d)
+
+- Removes direct loss-handler invocation and forced checkpoint resets. Farming modes queue strongest eligible Pokémon against the current enemy and wait for native timeout.
+- Pauses Auto Hatchery's loop during the defeat phase without changing its saved setting; removes only automation-added queue entries after loss or stop. Existing user queue entries are preserved.
+- Includes native stage timeout in estimated farming cycle time and adds phase/temporary queue count to the tracker.
+- Maximum Stage now allows actual losses, with two full-run retries before the fallback, rather than intercepting native loss to preserve checkpoints.
+- If the queue is full or attack remains high, combat may continue beyond the target; queued Pokémon naturally moved into active egg slots cannot be removed by queue cleanup. Live testing pending.
+
 ### Battle Frontier v1 compatibility and performance
 
 **Fixed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/a0bd2b4720f0d5cf44fd4649fc88df39aa1e15ad)
