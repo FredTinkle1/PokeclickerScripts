@@ -825,6 +825,8 @@ class AutomationHatchery
      */
     static __internal__hatcheryLoop()
     {
+        // Frontier temporarily owns queue additions during natural-defeat farming.
+        if (Automation.BattleFrontier?.yielding) return;
         // Attempt to hatch each egg. If the egg is at 100% it will succeed
         for (const index of [3, 2, 1, 0])
         {
