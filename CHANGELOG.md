@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Battle Frontier automation v1
+
+**Added / Changed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/72f460ab428509fc61ba3ca097cd851fd12c0d36) · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/b4dc24839c7849db83b7aaf3ddce39b9aa9d0fa0)
+
+- Adds Battle Points, Egg Steps, Gems and Maximum Stage modes, with configurable fallback (BP default) after two checkpoint retries.
+- Estimates sustainable farming reset stages using native attack calculations, weighted enemy type pairs, stage health and reward formulas. Uses native loss payout; no concurrent/background combat.
+- Adds collapsible live session statistics and optional Oak Item loadouts; integrates Battle Points, Hatchery and type-specific gem Focus modes.
+- Hatchery loadout now prioritizes Magma Stone, Exp. Share and Shiny Charm.
+- Rates are estimates with a 10,000-stage scan limit and a conservative failure-risk threshold. Tracker egg steps represent generated steps per egg, not total across all slots. In-game testing pending.
+
 ### Hatchery Focus
 
 **Added** · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/cc8314722377f6f29e9e7a92c1415b413e6d8d85)
