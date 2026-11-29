@@ -138,14 +138,19 @@ class AutomationFocus
      */
     static __goToBestGymOrRouteForGem(gemType)
     {
-        if (!this.__ensureNoInstanceIsInProgress())
-        {
-            return;
-        }
+        if (Automation.BattleFrontier.owner === "focus" && App.game.gameState === GameConstants.GameState.battleFrontier) return;
+        if (!this.__ensureNoInstanceIsInProgress()) return;
 
         const bestGym = Automation.Utils.Gym.findBestGymForFarmingType(gemType);
         const bestRoute = Automation.Utils.Route.findBestRouteForFarmingType(gemType);
 
+        const frontier = Automation.BattleFrontier.estimate("gems", gemType);
+        // Existing gym/route helpers report gems per 50 ms tick; Frontier uses seconds.
+        if (frontier && frontier.rate > 20 * Math.max(bestGym?.Rate ?? 0, bestRoute.Rate))
+        {
+            Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
+            if (Automation.BattleFrontier.startFocus("gems", gemType)) return;
+        }
         // Compare with a 1/1000 precision
         if ((bestGym !== null) && (Math.ceil(bestGym.Rate * 1000) >= Math.ceil(bestRoute.Rate * 1000)))
         {
@@ -506,6 +511,18 @@ class AutomationFocus
             refreshRateAsMs: 2000
         });
 
+        this.__internal__functionalities.push({
+            id: "BattlePoints", name: "Battle Points",
+            tooltip: "Automatically travels to Battle Frontier and optimizes Battle Points per hour.",
+            isUnlocked: () => !!Automation.BattleFrontier.findTown(),
+            run: () => {
+                if (Automation.BattleFrontier.owner === "focus") return;
+                if (this.__ensureNoInstanceIsInProgress()) Automation.BattleFrontier.startFocus("bp");
+            },
+            stop: () => Automation.BattleFrontier.stopFocus(),
+            refreshRateAsMs: 2000
+        });
+
         this.Quests.__registerFunctionalities(this.__internal__functionalities);
         this.Achievements.__registerFunctionalities(this.__internal__functionalities);
         this.PokerusCure.__registerFunctionalities(this.__internal__functionalities);
@@ -551,7 +568,7 @@ class AutomationFocus
                            + gemTypeName + " gems per game tick.\n"
                            + "Both gyms and routes are considered, the best one will be used.",
                     run: function() { this.__goToBestGymOrRouteForGem(gemType); }.bind(this),
-                    stop: function() { Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false); },
+                    stop: function() { Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false); Automation.BattleFrontier.stopFocus(); },
                     isUnlocked: isUnlockedCallback,
                     refreshRateAsMs: 10000 // Refresh every 10s
                 });
@@ -714,11 +731,7 @@ class AutomationFocus
         this.__hatcheryOriginalDefeat = null;
         if (this.__hatcheryOwnGym)
             Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
-        if (this.__hatcheryOwnFrontier && App.game.gameState === GameConstants.GameState.battleFrontier)
-        {
-            BattleFrontierRunner.end();
-            App.game.battleFrontier.leave();
-        }
+        if (this.__hatcheryOwnFrontier) Automation.BattleFrontier.stopFocus();
         this.__hatcheryOwnGym = false;
         this.__hatcheryOwnFrontier = false;
         this.__hatcheryTarget = null;
@@ -804,31 +817,8 @@ class AutomationFocus
                 rate: team.length * steps(gym.badgeReward * 3 + 1, GameConstants.Region.none) / (time + .15) });
         }
 
-        // Frontier does not use the click automation. Estimate a sustainable full
-        // run from stage 1 (a loss resets the checkpoint), including timeout/restart.
-        const frontierTown = Object.values(TownList).find(town =>
-            utils.canMoveToTown(town) && town.content?.some(content =>
-                Automation.Utils.isInstanceOf(content, "BattleFrontierTownContent")
-                && (typeof content.isVisible !== "function" || content.isVisible())));
-        if (frontierTown && App.game.battleFrontier?.canAccess())
-        {
-            const damage = attack([PokemonType.None], frontierTown.region, frontierTown.subRegion, true);
-            const highest = App.game.statistics.battleFrontierHighestStageCompleted();
-            let totalSteps = 0, totalTime = 0;
-            for (let stage = 1; stage <= 2000; stage++)
-            {
-                const tick = stage <= highest ? GameConstants.BATTLE_FRONTIER_TICK : GameConstants.BATTLE_FRONTIER_TICK * 2;
-                const time = 3 * seconds(PokemonFactory.routeHealth(stage + 10, GameConstants.Region.none), 0, damage, tick);
-                if (time >= GameConstants.GYM_TIME / 1000)
-                {
-                    totalTime += GameConstants.GYM_TIME / 1000 + 2;
-                    break;
-                }
-                totalSteps += 3 * steps(stage, GameConstants.Region.none);
-                totalTime += time;
-            }
-            consider({ kind: "frontier", town: frontierTown.name, rate: totalSteps / totalTime });
-        }
+        const frontier = Automation.BattleFrontier.estimate("eggs");
+        if (frontier) consider({ kind: "frontier", town: frontier.town, rate: frontier.rate });
         return best;
     }
 
@@ -847,7 +837,7 @@ class AutomationFocus
             }
             if (App.game.gameState === state.battleFrontier && this.__hatcheryOwnFrontier)
             {
-                if (BattleFrontierRunner.started()) return;
+                if (Automation.BattleFrontier.owner === "focus") return;
                 App.game.battleFrontier.leave();
                 this.__hatcheryOwnFrontier = false;
                 this.__hatcheryLastScan = 0;
@@ -861,8 +851,7 @@ class AutomationFocus
 
             if (!this.__hatcheryTarget || now - this.__hatcheryLastScan >= 60000)
             {
-                this.__equipLoadout([OakItemType.Magma_Stone, OakItemType.Rocky_Helmet,
-                    OakItemType.Exp_Share, OakItemType.Amulet_Coin, OakItemType.Shiny_Charm]);
+                this.__equipLoadout([OakItemType.Magma_Stone, OakItemType.Exp_Share, OakItemType.Shiny_Charm]);
                 this.__hatcheryTarget = this.__internal__findHatcheryTarget();
                 this.__hatcheryLastScan = now;
                 if (!this.__hatcheryTarget) return;
@@ -898,11 +887,7 @@ class AutomationFocus
                 if (this.__hatcheryOwnGym)
                     Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
                 this.__hatcheryOwnGym = false;
-                Automation.Utils.Route.moveToTown(target.town);
-                if (!Automation.Utils.Route.isPlayerInTown(target.town)) return;
-                App.game.battleFrontier.enter();
-                this.__hatcheryOwnFrontier = true;
-                BattleFrontierRunner.start(true);
+                this.__hatcheryOwnFrontier = Automation.BattleFrontier.startFocus("eggs");
             }
         }
         catch (error)
