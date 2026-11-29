@@ -6,6 +6,14 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Battle Frontier v1 compatibility and performance
+
+**Fixed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/a0bd2b4720f0d5cf44fd4649fc88df39aa1e15ad)
+
+- Uses the native Pokemon map's supported filter method rather than relying on Symbol iterator handling.
+- Throttles loadout checks to five seconds and tracker updates to one second; stops session clock when disabled.
+- Avoids instrumentation calculations when automation is inactive and applies native stage normalization to egg steps.
+
 ### Battle Frontier automation v1
 
 **Added / Changed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/72f460ab428509fc61ba3ca097cd851fd12c0d36) · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/b4dc24839c7849db83b7aaf3ddce39b9aa9d0fa0)
