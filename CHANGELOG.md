@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Turbo measured-performance priority
+
+**Changed** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/5c990e6f6a87ad40ed6f9558b5f1672c3337f8ef)
+
+- Uses measured seconds per unit directly at comparable attack, rather than blending with optimistic theoretical times or decaying toward theory over time.
+- Updates weighted rolling timings by units completed, starts tracking background quests and newly selected foreground quests immediately, and saves history when quests complete.
+- Recalculates from the measured baseline when combat power changes by approximately 20% or more; retains historical timings across refreshes.
+- Removes below-threshold exploratory acceptance: new quests must meet the configured minimum QP/min and maximum duration. Already active qualifying-type/reward quests retain the prior completion/stall policy.
+- Labels measured versus theoretical estimates in Turbo settings; preserves existing user thresholds. Syntax validated; live gameplay testing pending.
+
 ### Adaptive Quest Focus Turbo
 
 **Changed** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/0296c2833845063f7777092d76b84c16bd788420)
