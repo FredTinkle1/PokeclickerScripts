@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Adaptive Quest Focus Turbo
+
+**Changed** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/0296c2833845063f7777092d76b84c16bd788420)
+
+- Adds per-save persistent timing history for individual routes, gyms, dungeons, gem types and background activities. Samples actual quest statistic progress during Quest Focus; estimates time remaining and QP/min.
+- Adds configurable minimum QP/min (500 default) and maximum estimated quest duration (180 seconds default), in addition to the existing reward floor.
+- Uses live attack, enemy health and existing gem/money optimizers for initial estimates; weights historical rates, adjusts combat estimates as damage changes, and decays old observations. Occasional near-threshold exploratory quests can refresh stale estimates.
+- Ranks qualifying quests by estimated QP/min; retains normal mode when Turbo is disabled. Shows a short estimate/decision summary and offers a learned-timing reset.
+- Timing estimates are heuristic until measured; background activity may overlap, and dungeon movement/token farming are not modeled precisely. Live gameplay testing pending.
+
 ### Quest Focus Turbo
 
 **Added** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/d039dade4d31515baa783e2709c7c382b7cadc82)
