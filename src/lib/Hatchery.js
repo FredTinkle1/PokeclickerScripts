@@ -834,7 +834,10 @@ class AutomationHatchery
         }
 
         // Try to use eggs first, if enabled
-        if (Automation.Utils.LocalStorage.getValue(this.Settings.UseEggs) === "true")
+        const shinyTargets = Automation.Focus?.shinyHatcheryTargets?.();
+        const hasEligibleShinyTarget = shinyTargets?.size && App.game.party.caughtPokemon.some(
+            p => shinyTargets.has(p.id) && !p.shiny && !p.breeding && p.level === 100);
+        if (!hasEligibleShinyTarget && Automation.Utils.LocalStorage.getValue(this.Settings.UseEggs) === "true")
         {
             this.__internal__addEggsToHatchery();
         }
@@ -905,6 +908,23 @@ class AutomationHatchery
                 // Only consider breedable pokémons (ie. not breeding and lvl 100)
                 return !pokemon.breeding && (pokemon.level == 100);
             });
+
+        // Shiny Focus targets override normal sorting and Pokérus priorities
+        // only for available breeding slots. Re-evaluate each hatchery pass.
+        const shinyTargets = Automation.Focus?.shinyHatcheryTargets?.();
+        if (shinyTargets?.size)
+        {
+            const priority = breedablePokemon.filter(p => shinyTargets.has(p.id) && !p.shiny);
+            if (priority.length)
+            {
+                const limit = App.game.breeding.eggList.length;
+                const sortedPriority = this.__internal__getSortedBreedablePokemonCandidates(priority, limit);
+                if (sortedPriority.length >= limit) return sortedPriority;
+                const remaining = breedablePokemon.filter(p => !shinyTargets.has(p.id));
+                return sortedPriority.concat(this.__internal__getSortedBreedablePokemonCandidates(
+                    remaining, limit - sortedPriority.length));
+            }
+        }
 
         // Spread pokerus if enabled and some pokémons are uninfected
         if ((Automation.Utils.LocalStorage.getValue(this.Settings.SpreadPokerus) === "true")
