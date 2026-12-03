@@ -66,8 +66,6 @@ class AutomationFocusQuests
     static turboModels = new Map();
     static turboLastSave = 0;
     static turboPrimary = null;
-    static turboProbeAt = 0;
-    static turboProbe = null;
     static turboStatus = null;
     static turboHistoryKey = null;
 
@@ -193,14 +191,18 @@ class AutomationFocusQuests
         let unit = model.seconds;
         if (history && history.seconds > 0)
         {
-            // Scale combat history with the current physical estimate, with a floor for
-            // navigation/animation overhead. Old measurements gradually lose weight.
-            const age = Math.max(0, Date.now() - history.at);
+            // Actual measured throughput is authoritative at comparable attack.
+            // Only adjust the estimate when combat strength has materially changed.
             const combat = /^(route:|gym:|dungeon:|gems:)/.test(key) || key === "GainMoneyQuest" || key === "CatchShadowsQuest";
-            const ratio = combat && history.model > 0 ? Math.max(.08, Math.min(8, model.seconds / history.model)) : 1;
-            const adjusted = history.seconds * ratio;
-            const weight = Math.min(.9, .55 + .1 * Math.log2(1 + history.samples)) * Math.exp(-age / (6 * 3600000));
-            unit = adjusted * weight + model.seconds * (1 - weight);
+            const powerRatio = history.power > 0 ? model.power / history.power : 1;
+            const changed = combat && (powerRatio >= 1.20 || powerRatio <= 0.80);
+            unit = history.seconds;
+            if (changed && history.model > 0)
+            {
+                const ratio = Math.max(.10, Math.min(10, model.seconds / history.model));
+                // Preserve measured overhead instead of replacing it with theoretical speed.
+                unit = history.seconds * ratio;
+            }
         }
         const remaining = Math.max(0, quest.amount * (1 - (quest.inProgress() ? quest.progress() : 0)));
         const time = Math.max(1, remaining * unit + 2);
@@ -255,15 +257,20 @@ class AutomationFocusQuests
                 const model = this.turboModel(quest);
                 const old = this.turboHistory[key];
                 const sample = dt / delta;
-                const compatible = old && old.model > 0 && Math.abs(Math.log(model.seconds / old.model)) < .25;
-                const seconds = compatible ? .7 * old.seconds + .3 * sample : sample;
+                const combat = /^(route:|gym:|dungeon:|gems:)/.test(key) || key === "GainMoneyQuest" || key === "CatchShadowsQuest";
+                const powerRatio = old?.power > 0 ? model.power / old.power : 1;
+                const compatible = old && old.seconds > 0 && (!combat || (powerRatio > .80 && powerRatio < 1.20));
+                // Weight by completed units, with a bounded rolling history so recent runs matter.
+                const oldUnits = compatible ? Math.min(20, old.units || old.samples || 1) : 0;
+                const units = Math.max(1, Math.min(20, delta));
+                const seconds = (oldUnits * (compatible ? old.seconds : 0) + units * sample) / (oldUnits + units);
                 this.turboHistory[key] = { seconds, model: model.seconds, power: model.power,
-                    samples: Math.min(1000, (compatible ? old.samples : 0) + 1), at: now };
+                    units: Math.min(20, oldUnits + units), samples: Math.min(1000, (compatible ? old.samples || 0 : 0) + 1), at: now };
                 this.turboSamples.set(quest, { value, at: now });
             }
         }
         for (const quest of this.turboSamples.keys()) if (!active.includes(quest)) this.turboSamples.delete(quest);
-        this.turboSave();
+        this.turboSave(active.some(q => q.isCompleted()));
     }
 
     static turboRank(a,b)
@@ -289,7 +296,7 @@ class AutomationFocusQuests
         if (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled(type)) !== "true") return false;
         if (!this.turboEnabled()) return true;
         return this.turboTypes.has(type) && Number(quest.pointsReward) >= this.turboMinimum()
-            && (quest.inProgress() || this.turboEligible(quest) || quest === this.turboProbe);
+            && (quest.inProgress() || this.turboEligible(quest));
     }
 
 
@@ -506,7 +513,7 @@ class AutomationFocusQuests
     static __internal__stop()
     {
         this.turboSave(true);
-        this.turboSamples.clear(); this.turboPrimary = null; this.turboProbe = null;
+        this.turboSamples.clear(); this.turboPrimary = null;
         // Unregister the loop
         clearInterval(this.__internal__autoQuestLoop);
         this.__internal__autoQuestLoop = null;
@@ -580,7 +587,7 @@ class AutomationFocusQuests
                 .sort(this.turboRank.bind(this)).slice(0,3);
             this.turboStatus.textContent = "Learned activities: " + Object.keys(this.turboHistory).length + "\n" + ranked.map(q => {
                 const e = this.turboEstimate(q);
-                return (this.acceptsQuest(q) ? "Accept" : "Skip") + ": " + q.pointsReward + " QP / " + Math.ceil(e.time) + "s (" + Math.round(e.rate) + "/min)";
+                return (this.acceptsQuest(q) ? "Accept" : "Skip") + ": " + q.pointsReward + " QP / " + Math.ceil(e.time) + "s (" + Math.round(e.rate) + "/min, " + (e.learned ? "measured" : "estimated") + ")";
             }).join("\n");
         }
 
@@ -640,18 +647,6 @@ class AutomationFocusQuests
                         && this.acceptsQuest(quest));
             }, this);
 
-        // Occasionally sample a rejected but nearly qualifying quest to refresh old timing data.
-        // Only do this if nothing eligible is available and no accepted quest is running.
-        if (this.turboEnabled() && !availableQuests.length && !App.game.quests.currentQuests().length
-            && Date.now() >= this.turboProbeAt)
-        {
-            const candidates = App.game.quests.questList().filter(q => !q.isCompleted() && !q.inProgress()
-                && this.turboTypes.has(q.constructor.name) && Number(q.pointsReward) >= this.turboMinimum()
-                && Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled(q.constructor.name)) === "true"
-                && this.turboEstimate(q).time <= this.turboNumber(this.TurboTimeKey,180) * 1.25);
-            candidates.sort(this.turboRank.bind(this));
-            if (candidates.length) { this.turboProbe = candidates[0]; availableQuests.push(this.turboProbe); this.turboProbeAt = Date.now() + 30 * 60000; }
-        }
         // Sort quest to group the same type together
         availableQuests.sort((a, b) => {
             if (this.turboEnabled()) return this.turboRank(a,b) || this.__internal__sortQuestByPriority(a, b);
@@ -663,6 +658,8 @@ class AutomationFocusQuests
             if (App.game.quests.canStartNewQuest())
             {
                 quest.begin();
+                if (this.turboEnabled() && this.turboBackground(quest))
+                    this.turboSamples.set(quest, { value: Number(quest.focus()), at: Date.now() });
             }
         }
     }
@@ -735,7 +732,15 @@ class AutomationFocusQuests
             });
 
         const quest = filteredQuests[0];
-        if (this.turboEnabled()) this.turboPrimary = quest ?? null;
+        if (this.turboEnabled())
+        {
+            if (this.turboPrimary !== (quest ?? null))
+            {
+                if (this.turboPrimary) this.turboSamples.delete(this.turboPrimary);
+                this.turboPrimary = quest ?? null;
+                if (quest) this.turboSamples.set(quest, { value: Number(quest.focus()), at: Date.now() });
+            }
+        }
 
         if (Automation.Utils.isInstanceOf(quest, "ClearBattleFrontierQuest"))
         {
