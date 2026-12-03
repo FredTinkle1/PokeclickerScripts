@@ -56,6 +56,29 @@ class AutomationFocusQuests
 
     static __internal__autoQuestLoop = null;
     static __internal__questLabels = {};
+    static TurboKey = "Focus-Quests-Turbo";
+    static TurboMinimumKey = "Focus-Quests-TurboMinimum";
+    static turboRefreshAt = 0;
+    static turboTypes = new Set(["DefeatPokemonsQuest", "GainMoneyQuest", "GainGemsQuest", "HatchEggsQuest", "MineLayersQuest", "MineItemsQuest", "CatchShadowsQuest", "DefeatDungeonQuest", "DefeatGymQuest"]);
+
+    static turboEnabled()
+    {
+        return Automation.Utils.LocalStorage.getValue(this.TurboKey) === "true";
+    }
+
+    static turboMinimum()
+    {
+        return Math.max(1, Math.floor(Number(Automation.Utils.LocalStorage.getValue(this.TurboMinimumKey)) || 1000));
+    }
+
+    static acceptsQuest(quest)
+    {
+        const type = quest.constructor.name;
+        if (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled(type)) !== "true") return false;
+        if (!this.turboEnabled()) return true;
+        return this.turboTypes.has(type) && Number(quest.pointsReward) >= this.turboMinimum();
+    }
+
 
     static __internal__advancedSettings = {
                                               QuestEnabled: function(questName) { return `Focus-${questName}-Enabled`; }
@@ -105,6 +128,38 @@ class AutomationFocusQuests
      */
     static __internal__buildAdvancedSettings(parent)
     {
+        const storage = Automation.Utils.LocalStorage;
+        storage.setDefaultValue(this.TurboKey, false);
+        storage.setDefaultValue(this.TurboMinimumKey, 1000);
+        const turbo = Automation.Menu.addLabeledAdvancedSettingsToggleButton("Turbo", this.TurboKey,
+            "Only accept enabled fast quest types meeting the minimum Quest Point reward. Refreshes rejected lists at normal game cost; may abandon in-progress rejected quests.", parent);
+        const thresholdRow = document.createElement("div");
+        Object.assign(thresholdRow.style, { padding: "5px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" });
+        const thresholdLabel = document.createElement("label");
+        thresholdLabel.textContent = "Minimum Quest Points";
+        thresholdLabel.htmlFor = this.TurboMinimumKey;
+        const threshold = document.createElement("input");
+        threshold.id = this.TurboMinimumKey;
+        threshold.type = "number";
+        threshold.min = "1";
+        threshold.step = "100";
+        threshold.value = this.turboMinimum();
+        threshold.style.width = "90px";
+        threshold.className = "form-control form-control-sm";
+        threshold.onchange = () => {
+            const value = Math.max(1, Math.floor(Number(threshold.value) || 1000));
+            storage.setValue(this.TurboMinimumKey, value);
+            threshold.value = value;
+        };
+        thresholdRow.append(thresholdLabel, threshold);
+        parent.appendChild(thresholdRow);
+        const updateTurbo = () => {
+            thresholdRow.style.display = this.turboEnabled() ? "flex" : "none";
+            threshold.disabled = !this.turboEnabled();
+            if (this.__internal__autoQuestLoop !== null) this.__internal__takeOverFarmIfNeeded();
+        };
+        turbo.addEventListener("click", updateTurbo);
+        updateTurbo();
         const tooltip = "Skipping quests can be cost-heavy";
         const descriptionElem = document.createElement("span");
         descriptionElem.textContent = "Choose which quest should be performed, or skipped ⚠️";
@@ -188,8 +243,8 @@ class AutomationFocusQuests
      */
     static __internal__takeOverFarmIfNeeded()
     {
-        if ((Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled("GainFarmPointsQuest")) == "true")
-            || (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled("HarvestBerriesQuest")) == "true"))
+        if (!this.turboEnabled() && ((Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled("GainFarmPointsQuest")) == "true")
+            || (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled("HarvestBerriesQuest")) == "true")))
         {
             const disableReason = "The 'Focus on Quests' feature is enabled,\nand farming quests are enabled";
             Automation.Menu.setButtonDisabledState(Automation.Farm.Settings.FeatureEnabled, true, disableReason);
@@ -257,6 +312,14 @@ class AutomationFocusQuests
     static __internal__questLoop()
     {
         this.__internal__claimCompletedQuests();
+        if (this.turboEnabled())
+        {
+            // Release rejected active daily quests so they cannot occupy all available slots.
+            // Completed rewards are claimed first; story questlines are not touched.
+            for (const [index, quest] of App.game.quests.questList().entries())
+                if (quest.inProgress() && !quest.isCompleted() && !this.acceptsQuest(quest))
+                    App.game.quests.quitQuest(index);
+        }
         this.__internal__selectNewQuests();
 
         const filteredQuests = this.__internal__getFilteredCurrentQuests();
@@ -314,11 +377,14 @@ class AutomationFocusQuests
             {
                 return (!quest.isCompleted()
                         && !quest.inProgress()
-                        && (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled(quest.constructor.name)) == "true"));
+                        && this.acceptsQuest(quest));
             }, this);
 
         // Sort quest to group the same type together
-        availableQuests.sort(this.__internal__sortQuestByPriority, this);
+        availableQuests.sort((a, b) => {
+            if (this.turboEnabled()) return b.pointsReward - a.pointsReward || this.__internal__sortQuestByPriority(a, b);
+            return this.__internal__sortQuestByPriority(a, b);
+        });
 
         for (const quest of availableQuests)
         {
@@ -347,6 +413,9 @@ class AutomationFocusQuests
             return;
         }
 
+        // Avoid repeated paid rerolls every second when no qualifying quest is offered.
+        if (this.turboEnabled() && Date.now() < this.turboRefreshAt) return;
+
         // Make sure the player can afford the refresh
         if (!App.game.quests.freeRefresh() && !App.game.quests.canAffordRefresh())
         {
@@ -358,9 +427,10 @@ class AutomationFocusQuests
         let pokedollarsImage = '<img src="assets/images/currency/money.svg" height="25px">';
         let refreshCost = App.game.quests.freeRefresh() ? "free" : `${App.game.quests.getRefreshCost().amount} ${pokedollarsImage}`;
 
+        if (this.turboEnabled()) this.turboRefreshAt = Date.now() + 5000;
         App.game.quests.refreshQuests();
 
-        Automation.Notifications.sendNotif(`Skipped disabled quests for ${refreshCost}`, "Focus", "Quests");
+        Automation.Notifications.sendNotif(`Skipped ${this.turboEnabled() ? "low-value or slow quests (Turbo)" : "disabled quests"} for ${refreshCost}`, "Focus", "Quests");
     }
 
     /**
@@ -1002,7 +1072,7 @@ class AutomationFocusQuests
     static __internal__getFilteredCurrentQuests()
     {
         return App.game.quests.currentQuests().filter(
-                (quest) => (Automation.Utils.LocalStorage.getValue(this.__internal__advancedSettings.QuestEnabled(quest.constructor.name)) == "true")
+                (quest) => this.acceptsQuest(quest)
             , this);
     }
 }
