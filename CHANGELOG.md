@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Shiny Focus hatchery synergy
+
+**Added** · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/796078f994f1d85641e3293081c53683112be09e) · [Hatchery](https://github.com/FredTinkle1/PokeclickerScripts/commit/b3f51f34cf723077a93342373401c66cfe1a0427)
+
+- While Shiny Focus is active, prioritize owned, level-100, non-breeding Pokémon missing their shiny form at the current battle location.
+- Uses the native route encounter list or accessible dungeon Pokémon list if in a dungeon; existing Shiny Focus navigation remains route-only.
+- Target eligibility is refreshed on each hatchery pass. Priorities disappear automatically after shiny acquisition, movement, or disabling Focus.
+- Overrides regular sorting, Pokérus priority and inventory egg insertion when eligible shiny targets exist; normal sorting fills spare breeding slots. No saved sorting settings or existing eggs are changed.
+- Auto Hatchery must be enabled. Live testing pending.
+
 ### Battle Frontier natural defeat farming
 
 **Changed** · [Frontier](https://github.com/FredTinkle1/PokeclickerScripts/commit/cb81026ea48702548c926192db364254007632d3) · [Hatchery](https://github.com/FredTinkle1/PokeclickerScripts/commit/dbd458257b5e4b3a3e41592ea35c2dfd30d2c72d)
