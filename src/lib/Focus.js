@@ -1033,6 +1033,35 @@ class AutomationFocus
      * Gets the normally encounterable Pokémon on a route
      * and determines whether each has been caught shiny.
      */
+    // Dynamic breeding priority for the actual hunting location. No saved settings changed.
+    static shinyHatcheryTargets()
+    {
+        if (this.__internal__activeFocus?.id !== "Shinies"
+            || Automation.Utils.LocalStorage.getValue(this.Settings.FeatureEnabled) !== "true")
+            return new Set();
+
+        const state = App.game.gameState;
+        let names = [];
+        if (state === GameConstants.GameState.fighting)
+        {
+            const route = Routes.getRoute(player.region, player.route);
+            if (!route) return new Set();
+            names = RouteHelper.getAvailablePokemonList(player.route, player.region);
+        }
+        else if (state === GameConstants.GameState.dungeon)
+        {
+            names = DungeonRunner.dungeon?.allAvailablePokemon?.() ?? [];
+        }
+        const targets = new Set();
+        for (const name of names)
+        {
+            const pokemon = PokemonHelper.getPokemonByName(name);
+            if (pokemon?.id > 0 && !App.game.party.alreadyCaughtPokemon(pokemon.id, true))
+                targets.add(pokemon.id);
+        }
+        return targets;
+    }
+
     static __internal__getRouteShinyStatus(route)
     {
         const pokemonNames = [...new Set(
