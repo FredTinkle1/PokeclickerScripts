@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Quest Focus Turbo
+
+**Added** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/d039dade4d31515baa783e2709c7c382b7cadc82)
+
+- Adds persistent Turbo toggle (off by default) and configurable minimum reward (1,000 Quest Points by default) under Focus advanced settings → Quests.
+- Accepts only individually enabled route defeat, money, gems, egg hatch, underground layer/item, shadow capture, dungeon and gym quests meeting the reward threshold; starts highest reward candidates first.
+- Claims completed quests before abandoning rejected active daily quests; no story questline changes. Refreshes through native paid/free rerolls, with five-second Turbo cooldown and existing affordability checks.
+- Turbo does not take over farming for excluded farm quests. Normal quest behavior is retained when disabled.
+- Fast quest types are a heuristic rather than measured completion-time predictions. Live gameplay testing pending.
+
 ### Shiny Focus hatchery synergy
 
 **Added** · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/796078f994f1d85641e3293081c53683112be09e) · [Hatchery](https://github.com/FredTinkle1/PokeclickerScripts/commit/b3f51f34cf723077a93342373401c66cfe1a0427)
