@@ -431,6 +431,7 @@ class AutomationDungeon
             // Reset any automation mode
             this.AutomationRequestedModes = [];
             this.__internal__stopAfterThisRun = false;
+            this.__internal__beforeNewRunCallBack = function() {};
 
             // Disable automation catch filter
             Automation.Utils.Pokeball.disableAutomationFilter();
@@ -494,7 +495,12 @@ class AutomationDungeon
             }
             else
             {
-                this.__internal__beforeNewRunCallBack();
+                if (this.__internal__beforeNewRunCallBack() === false)
+                {
+                    this.stopAfterThisRun();
+                    Automation.Menu.forceAutomationState(this.Settings.FeatureEnabled, false);
+                    return;
+                }
 
                 this.__internal__resetSavedStates();
                 DungeonRunner.initializeDungeon(player.town.dungeon);
