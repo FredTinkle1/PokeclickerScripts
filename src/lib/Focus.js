@@ -233,6 +233,11 @@ class AutomationFocus
     static __internal__shinyPanel = null;
     static __internal__shinyPanelLastContent = null;
     static __internal__shinyHuntComplete = false;
+    static __shinyDungeon = null;
+    static __shinyDungeonOwned = false;
+    static __shinyTokenFarming = false;
+    static __shinyDungeonRetry = new Map();
+    static __shinyDungeonRun = null;
 
     /**
      * @brief Builds the menu
@@ -486,8 +491,8 @@ class AutomationFocus
                 name: "Shinies",
                 tooltip: "Automatically hunts missing shiny Pokémon."
                        + Automation.Menu.TooltipSeparator
-                       + "Moves to the first accessible route with missing shinies.\n"
-                       + "Automatically advances when all route shinies are caught.\n"
+                       + "Hunts accessible routes and dungeons in regional order.\n"
+                       + "Automatically advances when all location shinies are caught.\n"
                        + "Roaming Pokémon are excluded.",
                 run: function()
                 {
@@ -495,6 +500,7 @@ class AutomationFocus
                 }.bind(this),
                 stop: function()
                 {
+                    this.__stopShinyDungeon();
                     this.__internal__updateShinyPanelVisibility();
                 }.bind(this),
                 refreshRateAsMs: 3000
@@ -1042,7 +1048,11 @@ class AutomationFocus
 
         const state = App.game.gameState;
         let names = [];
-        if (state === GameConstants.GameState.fighting)
+        if (this.__shinyDungeon && this.__shinyDungeon.dungeon?.isUnlocked())
+        {
+            names = this.__shinyDungeon.dungeon.allAvailablePokemon();
+        }
+        else if (state === GameConstants.GameState.fighting)
         {
             const route = Routes.getRoute(player.region, player.route);
             if (!route) return new Set();
@@ -1120,6 +1130,8 @@ class AutomationFocus
         const displayKey = JSON.stringify({
             region: route.region,
             route: route.number,
+            name: routeName,
+            phase: route.phase ?? "",
             pokemon: pokemonList
         });
 
@@ -1140,6 +1152,7 @@ class AutomationFocus
                 </strong>
             </div>
 
+            ${route.phase ? `<div style="text-align:center;margin-top:4px;color:#ffcc66;">${route.phase}</div>` : ""}
             <div style="margin-top:8px;text-align:center;">
                 ${caught} / ${total} shinies caught (${percentage}%)
             </div>
@@ -1236,119 +1249,186 @@ class AutomationFocus
         panel.innerHTML = html;
     }
 
+    static __shinyStatus(names)
+    {
+        return [...new Set(names)].map(name => {
+            const pokemon = PokemonHelper.getPokemonByName(name);
+            return pokemon?.id > 0 ? { name, id: pokemon.id,
+                caught: App.game.party.alreadyCaughtPokemon(pokemon.id, true) } : null;
+        }).filter(Boolean);
+    }
+
+    static __shinyDungeonStatus(town)
+    {
+        return this.__shinyStatus(town.dungeon.allAvailablePokemon());
+    }
+
+    static __showShinyDungeon(town, status, phase)
+    {
+        this.__internal__updateShinyPanel({ region: town.region,
+            number: "dungeon:" + town.name, routeName: town.name + " (Dungeon)", phase }, status);
+    }
+
+    static __stopShinyDungeon()
+    {
+        if (this.__shinyDungeonOwned)
+            Automation.Dungeon.stopAfterThisRun();
+        if (this.__shinyTokenFarming)
+        {
+            Automation.Utils.Pokeball.disableAutomationFilter();
+            Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
+        }
+        this.__shinyDungeonOwned = false;
+        this.__shinyDungeon = null;
+        this.__shinyTokenFarming = false;
+        this.__shinyDungeonRun = null;
+    }
+
+    static __shinyEnsureClick()
+    {
+        if (!App.game.challenges.list.disableClickAttack.active()
+            && Automation.Utils.LocalStorage.getValue(Automation.Click.Settings.FeatureEnabled) !== "true")
+            Automation.Menu.forceAutomationState(Automation.Click.Settings.FeatureEnabled, true);
+    }
+
+    static __shinyBeforeDungeonRun(town)
+    {
+        if (this.__internal__activeFocus?.id !== "Shinies" || this.__shinyDungeon !== town
+            || !this.__shinyDungeonStatus(town).some(p => !p.caught)
+            || !town.dungeon.isUnlocked() || !town.dungeon.hasUnlockedBoss()) return false;
+        const clears = App.game.statistics.dungeonsCleared[GameConstants.getDungeonIndex(town.name)]();
+        // Count only attempted runs with no clear; avoid spending all tokens on a dungeon we cannot beat.
+        const run = this.__shinyDungeonRun;
+        const failures = run && run.town === town && run.clears === clears ? run.failures + 1 : 0;
+        if (failures >= 3)
+        {
+            this.__shinyDungeonRetry.set(town.name, Date.now() + 5 * 60000);
+            this.__shinyDungeonRun = null;
+            Automation.Notifications.sendWarningNotif("Temporarily skipping " + town.name + " after three unsuccessful runs.", "Shiny Focus");
+            return false;
+        }
+        this.__shinyDungeonRun = { town, clears, failures };
+        return true;
+    }
+
+    static __runShinyDungeon(town)
+    {
+        const state = GameConstants.GameState;
+        const dungeon = Automation.Dungeon, enabled = () => Automation.Utils.LocalStorage.getValue(dungeon.Settings.FeatureEnabled) === "true";
+        const status = this.__shinyDungeonStatus(town);
+        const missing = status.some(p => !p.caught);
+        const cooling = (this.__shinyDungeonRetry.get(town.name) || 0) > Date.now();
+        if (App.game.gameState === state.dungeon && DungeonRunner.dungeon?.name === town.name)
+        {
+            this.__showShinyDungeon(town, status, missing ? "Hunting dungeon encounters and bosses" : "Finishing current run");
+            if (!missing || cooling) dungeon.stopAfterThisRun();
+            return true;
+        }
+        if (!missing || cooling || !town.dungeon.isUnlocked() || !town.dungeon.hasUnlockedBoss())
+        {
+            if (enabled() && this.__shinyDungeonOwned) { dungeon.stopAfterThisRun(); return true; }
+            this.__stopShinyDungeon();
+            return false;
+        }
+        if (enabled() && this.__shinyDungeonOwned)
+        {
+            this.__showShinyDungeon(town, status, "Hunting dungeon encounters and bosses");
+            return true;
+        }
+        if (!this.__ensureNoInstanceIsInProgress()) return true;
+        this.__shinyEnsureClick();
+        const tokens = App.game.wallet.currencies[GameConstants.Currency.dungeonToken]();
+        if (tokens < town.dungeon.tokenCost)
+        {
+            this.__showShinyDungeon(town, status, "Farming dungeon tokens");
+            const ball = parseInt(Automation.Utils.LocalStorage.getValue(this.Settings.BallToUseToCatch));
+            this.__shinyTokenFarming = true;
+            if (!this.__ensurePlayerHasEnoughBalls(ball)) return true;
+            Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
+            this.__equipLoadout(Automation.Utils.OakItem.Setup.PokemonCatch);
+            Automation.Utils.Pokeball.catchEverythingWith(ball);
+            Automation.Utils.Route.moveToHighestDungeonTokenIncomeRoute(ball);
+            return true;
+        }
+        if (this.__shinyTokenFarming)
+        {
+            Automation.Utils.Pokeball.disableAutomationFilter();
+            Automation.Menu.forceAutomationState(Automation.Gym.Settings.FeatureEnabled, false);
+            this.__shinyTokenFarming = false;
+        }
+        this.__equipLoadout([OakItemType.Shiny_Charm, OakItemType.Magma_Stone, OakItemType.Exp_Share]);
+        Automation.Utils.Route.moveToTown(town.name);
+        this.__showShinyDungeon(town, status, "Hunting dungeon encounters and bosses");
+        if (!Automation.Utils.Route.isPlayerInTown(town.name)) return true;
+        // Native Auto Dungeon checks and fights all normal encounters and bosses.
+        // Force chest opening as well, because some dungeon Pokémon are chest mimics.
+        Automation.Menu.forceAutomationState(dungeon.Settings.FeatureEnabled, true);
+        dungeon.AutomationRequestedModes = [dungeon.InternalModes.ForcePokemonFight,
+            dungeon.InternalModes.ForceDungeonCompletion, dungeon.InternalModes.ForceChestOpening];
+        dungeon.setBeforeNewRunCallBack(() => this.__shinyBeforeDungeonRun(town));
+        this.__shinyDungeonOwned = true;
+        return true;
+    }
+
     /**
-     * Finds the first accessible route with missing shinies
-     * and automatically battles on that route.
+     * Hunts accessible routes and dungeons by region. Do not interrupt an owned
+     * dungeon run; re-evaluate its missing species before each new run.
      */
     static __internal__huntMissingShinies()
     {
         this.__internal__shinyHuntComplete = false;
+        if (this.__shinyDungeon && this.__runShinyDungeon(this.__shinyDungeon)) return;
+        if (!this.__ensureNoInstanceIsInProgress()) return;
 
-        if (!this.__ensureNoInstanceIsInProgress())
+        const routes = [...Routes.regionRoutes].sort((a,b) => a.region - b.region || a.number - b.number);
+        const towns = Object.values(TownList).filter(town =>
+            Automation.Utils.isInstanceOf(town, "DungeonTown") && town.dungeon
+            && Automation.Utils.Route.canMoveToTown(town)
+            && town.dungeon.isUnlocked() && town.dungeon.hasUnlockedBoss());
+        const regions = [...new Set([...routes.map(r => r.region), ...towns.map(t => t.region)])].sort((a,b)=>a-b);
+        let deferred = null;
+        for (const region of regions)
         {
+            for (const route of routes)
+            {
+                if (route.region !== region || !Automation.Utils.Route.canMoveToRoute(route.number, route.region, route)) continue;
+                const pokemonList = this.__internal__getRouteShinyStatus(route);
+                if (!pokemonList.some(p => !p.caught)) continue;
+                if (player.route !== route.number || player.region !== route.region
+                    || App.game.gameState !== GameConstants.GameState.fighting)
+                    Automation.Utils.Route.moveToRoute(route.number, route.region);
+                this.__shinyEnsureClick();
+                this.__internal__updateShinyPanel(route, pokemonList);
+                return;
+            }
+            for (const town of towns)
+            {
+                if (town.region !== region) continue;
+                const status = this.__shinyDungeonStatus(town);
+                if (!status.some(p => !p.caught)) continue;
+                if ((this.__shinyDungeonRetry.get(town.name) || 0) > Date.now())
+                {
+                    deferred ??= { town, status };
+                    continue;
+                }
+                this.__shinyDungeon = town;
+                this.__runShinyDungeon(town);
+                return;
+            }
+        }
+        if (deferred)
+        {
+            this.__showShinyDungeon(deferred.town, deferred.status, "Retrying after cooldown");
+            this.__shinyEnsureClick();
+            Automation.Utils.Route.moveToBestRouteForExp();
             return;
         }
-
-        // Search regions in order, then ascending route number.
-        const routes = [...Routes.regionRoutes].sort(
-            (a, b) =>
-                (a.region - b.region) ||
-                (a.number - b.number)
-        );
-
-        for (const route of routes)
-        {
-            // Skip inaccessible routes.
-            if (!Automation.Utils.Route.canMoveToRoute(
-                route.number,
-                route.region,
-                route
-            ))
-            {
-                continue;
-            }
-
-            const pokemonList =
-                this.__internal__getRouteShinyStatus(route);
-
-            if (pokemonList.length === 0)
-            {
-                continue;
-            }
-
-            const missingShinies = pokemonList.filter(
-                pokemon => !pokemon.caught
-            );
-
-            // Skip completed routes.
-            if (missingShinies.length === 0)
-            {
-                continue;
-            }
-
-            // Move only when not already on the desired route.
-            if (
-                player.route !== route.number ||
-                player.region !== route.region ||
-                App.game.gameState !== GameConstants.GameState.fighting
-            )
-            {
-                Automation.Utils.Route.moveToRoute(
-                    route.number,
-                    route.region
-                );
-            }
-
-            // Enable the existing Auto attack feature.
-            if (
-                Automation.Utils.LocalStorage.getValue(
-                    Automation.Click.Settings.FeatureEnabled
-                ) !== "true"
-            )
-            {
-                Automation.Menu.forceAutomationState(
-                    Automation.Click.Settings.FeatureEnabled,
-                    true
-                );
-            }
-
-            // Update the live shiny tracking panel.
-            this.__internal__updateShinyPanel(
-                route,
-                pokemonList
-            );
-
-            // Remain on this route until every shiny is caught.
-            return;
-        }
-
-        // No accessible routes have missing shinies.
         this.__internal__shinyHuntComplete = true;
         this.__internal__shinyPanelLastContent = null;
-
         if (this.__internal__shinyPanel)
-        {
-            this.__internal__shinyPanel.innerHTML = `
-                <div style="text-align:center;">
-                    <strong style="color:#28a745;">
-                        Shiny Hunting Complete
-                    </strong>
-                    <br><br>
-                    All accessible route shinies have been caught!
-                </div>
-            `;
-        }
-
-        // Stop the focus loop.
-        Automation.Menu.forceAutomationState(
-            this.Settings.FeatureEnabled,
-            false
-        );
-
-        Automation.Notifications.sendWarningNotif(
-            "All accessible route shinies have been caught!",
-            "Focus"
-        );
+            this.__internal__shinyPanel.innerHTML = '<div style="text-align:center;"><strong style="color:#28a745;">Shiny Hunting Complete</strong><br><br>All accessible route and dungeon shinies have been caught!</div>';
+        Automation.Menu.forceAutomationState(this.Settings.FeatureEnabled, false);
+        Automation.Notifications.sendWarningNotif("All accessible route and dungeon shinies have been caught!", "Focus");
     }
 
 }
