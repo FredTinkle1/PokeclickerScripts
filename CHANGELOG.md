@@ -6,6 +6,16 @@ This file records custom changes to this fork of [Farigh/pokeclicker-automation]
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
 
+### Shiny Focus dungeon hunting
+
+**Added / Changed** · [Focus](https://github.com/FredTinkle1/PokeclickerScripts/commit/3adec27acd1eeb8e23acccf793b34289a23f9a93) · [Dungeon](https://github.com/FredTinkle1/PokeclickerScripts/commit/32eab828ac8eb931b54d4d3627cc10b4e49adfa9)
+
+- Scans accessible routes and dungeons in region order, routes first in each region, using native available encounter lists (normal enemies, bosses and available mimics).
+- Reuses Auto Dungeon to fight encounters and bosses and open chests; temporary force modes override skip settings without changing saved preferences. Stops before another run when all target shinies are obtained.
+- Farms dungeon tokens via existing Focus ball and route logic when needed, restores normal catch filters for hunting, and keeps the targeted dungeon species prioritized in Auto Hatchery during token farming.
+- Shows dungeon name, hunt/token/cooldown phase and missing shiny list in the tracker. Defers dungeons after three unsuccessful runs for five minutes, then retries; roaming Pokémon remain excluded.
+- Uses normal user catch filters for shiny hunting. JavaScript syntax validated; live gameplay testing pending.
+
 ### Turbo measured-performance priority
 
 **Changed** · [Quests](https://github.com/FredTinkle1/PokeclickerScripts/commit/5c990e6f6a87ad40ed6f9558b5f1672c3337f8ef)
