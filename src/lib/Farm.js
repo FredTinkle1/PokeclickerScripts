@@ -245,7 +245,7 @@ class AutomationFarm
             "Use & buy mutation mulch",
             this.Settings.UseMutationMulch,
             "Freezes ripe mutation parents and applies Surprise Mulch to eligible mutation plots.\n"
-                + "Automatically purchases shortfalls from unlocked shops, respecting the Auto Shop farm-point reserve.\n"
+                + "Automatically purchases shortfalls at current shop prices, respecting the Auto Shop farm-point reserve.\n"
                 + "Skips death and wandering-Pokemon strategies; existing mulch expires naturally.",
             farmingSettingPanel);
 
@@ -893,17 +893,18 @@ class AutomationFarm
             .filter(shop => Array.isArray(shop.items) && shop.isUnlocked() && shop.isVisible());
         if (typeof pokeMartShop !== "undefined" && typeof ShopHandler !== "undefined" && ShopHandler.farmShortcutVisible?.())
             shops.push(pokeMartShop);
-        const item = shops.flatMap(shop => shop.items)
-            .filter(item => item.name === name && item.isAvailable() && !item.isSoldOut())
-            .sort((a, b) => a.totalPrice(1) - b.totalPrice(1))[0];
+        const items = [...new Set(shops.flatMap(shop => shop.items))]
+            .filter(item => item.name === name && item.isAvailable() && !item.isSoldOut());
+        // Match ShopHandler.showShop: separate shop instances can hold stale prices.
+        for (const item of items)
+            item.price(Math.round(item.basePrice * (player.itemMultipliers[item.saveName] || 1)));
+        const item = items.sort((a, b) => a.totalPrice(1) - b.totalPrice(1))[0];
         if (!item)
         {
             this.__internal__mulchPurchaseRetry.set(mulch, Date.now() + 30000);
             return;
         }
         const reserve = Math.max(0, Number(Automation.Utils.LocalStorage.getValue(`Shop-${item.currency}-MinPlayerCurrency`) ?? 0) || 0);
-        const maxPriceSetting = Automation.Utils.LocalStorage.getValue(`Shop-${name}-MaxBuyUnitPrice`);
-        const maxPrice = maxPriceSetting == null ? Infinity : Number(maxPriceSetting);
         const budget = App.game.wallet.currencies[item.currency]() - reserve;
         const amountLimit = Math.min(shortage, item.maxAmount);
         let count = 0;
@@ -911,8 +912,7 @@ class AutomationFarm
         for (let n = 1; n <= amountLimit; n++)
         {
             const price = item.totalPrice(n);
-            const marginalPrice = price - (n === 1 ? 0 : item.totalPrice(n - 1));
-            if (!Number.isFinite(price) || price > budget || marginalPrice > maxPrice) break;
+            if (!Number.isFinite(price) || price > budget) break;
             count = n;
         }
         if (count > 0) item.buy(count);
