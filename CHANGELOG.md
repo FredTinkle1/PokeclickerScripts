@@ -2,6 +2,16 @@
 
 This file records custom changes to this fork of [Farigh/pokeclicker-automation](https://github.com/Farigh/pokeclicker-automation), separately from upstream development. Each entry links to the original commit so its exact changes can be inspected or reverted.
 
+## 2026-12-17 — Mutation mulch automation
+
+**Added** · [Farm](https://github.com/FredTinkle1/PokeclickerScripts/commit/fd418cf3d15b84b353bf22a22dc85ed7f0990ae1) · [Shop pricing](https://github.com/FredTinkle1/PokeclickerScripts/commit/0d9bf43c7ddf74b64c6debef322be4c6f5471360)
+
+- Adds an enabled-by-default Farming advanced setting, `Use & buy mutation mulch`, for automatic unlocks and manual mutation targets, including prerequisite recipes.
+- Preserves ripe required plants with Freeze Mulch and applies Surprise Mulch only where the game's live mutation checks find eligible plots. For evolution mutations, keeps some plants frozen and boosts others since mulches cannot coexist on one plot.
+- Checks mulch each second and renews near expiration, purchases only missing units from accessible shops at current escalating prices, and respects the configured Auto Shop Farm Point reserve. Mutation restocking is independent of per-item Auto Shop toggles and unit-price caps.
+- Preserves protected plots, avoids conflicting mulch, skips Kasib/death and Starf/wanderer strategies, and allows fully mature invalid setups to cycle instead of freezing them indefinitely.
+- Syntax and mock behavior validated; live gameplay testing pending.
+
 ## 2026-11-25 — Custom feature history
 
 Entries are in reverse commit order. Dates identify the development session, not necessarily the Git commit's timezone.
