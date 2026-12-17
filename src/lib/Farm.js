@@ -17,6 +17,7 @@ class AutomationFarm
                            TargetBerry: "Farming-TargetBerry",
                           UseBoostMulch: "Farming-UseBoostMulch",
                           UseRichMulch: "Farming-UseRichMulch",
+                          UseMutationMulch: "Farming-UseMutationMulch",
                           UseShovel: "Farming-UseShovel"
                       };
 
@@ -37,6 +38,7 @@ class AutomationFarm
             Automation.Utils.LocalStorage.setDefaultValue(this.Settings.DedicatedLoadout, false);
             Automation.Utils.LocalStorage.setDefaultValue(this.Settings.UseBoostMulch, false);
             Automation.Utils.LocalStorage.setDefaultValue(this.Settings.UseRichMulch, false);
+            Automation.Utils.LocalStorage.setDefaultValue(this.Settings.UseMutationMulch, true);
             Automation.Utils.LocalStorage.setDefaultValue(this.Settings.UseShovel, false);
             Automation.Utils.LocalStorage.setDefaultValue(this.Settings.SelectedBerryToPlant, BerryType.Cheri);
 
@@ -93,6 +95,7 @@ class AutomationFarm
             {
                 // Set auto-farm loop (run it once right away)
                 this.__internal__farmingLoop = setInterval(this.__internal__farmLoop.bind(this), 10000); // Runs every 10 seconds
+                this.__internal__mutationMulchLoop = setInterval(this.__internal__maintainMutationMulch.bind(this), 1000);
                 this.__internal__farmLoop();
             }
         }
@@ -100,6 +103,8 @@ class AutomationFarm
         {
             // Unregister the loop
             clearInterval(this.__internal__farmingLoop);
+            clearInterval(this.__internal__mutationMulchLoop);
+            this.__internal__mutationMulchLoop = null;
             this.__internal__farmingLoop = null;
 
             // Restore setting
@@ -123,6 +128,8 @@ class AutomationFarm
     static __internal__manualPlant = null;
 
     static __internal__farmingLoop = null;
+    static __internal__mutationMulchLoop = null;
+    static __internal__mulchPurchaseRetry = new Map();
 
     static __internal__harvestTimingType = { AsSoonAsPossible: 0, RightBeforeWithering: 1, LetTheBerryDie: 2 };
 
@@ -232,6 +239,14 @@ class AutomationFarm
                 + "Sizes applications using current growth and mulch duration bonuses.\n"
                 + "Leaves time for Boost Mulch to expire before ripening so Rich Mulch can be used.\n"
                 + "Skipped during mutation and special harvest-pattern strategies.",
+            farmingSettingPanel);
+
+        Automation.Menu.addLabeledAdvancedSettingsToggleButton(
+            "Use & buy mutation mulch",
+            this.Settings.UseMutationMulch,
+            "Freezes ripe mutation parents and applies Surprise Mulch to eligible mutation plots.\n"
+                + "Automatically purchases shortfalls from unlocked shops, respecting the Auto Shop farm-point reserve.\n"
+                + "Skips death and wandering-Pokemon strategies; existing mulch expires naturally.",
             farmingSettingPanel);
 
         // Use rich mulch before harvesting button
@@ -483,6 +498,7 @@ class AutomationFarm
         this.__internal__targetStatus = result.status ?? null;
         Automation.Utils.OakItem.ForbiddenItems = [];
         // Choose the strategy BEFORE harvesting to preserve mutation parents.
+        this.__internal__maintainMutationMulch();
         this.__internal__harvestAsEfficientAsPossible();
         if (result.strategy)
         {
@@ -490,6 +506,7 @@ class AutomationFarm
             this.__internal__equipOakItemIfNeeded();
             this.__internal__applyDedicatedLoadout();
             result.strategy.action();
+            this.__internal__maintainMutationMulch();
         }
         else if (result.plant !== undefined)
         {
@@ -567,6 +584,7 @@ class AutomationFarm
         }
         this.__internal__manualPlant = null;
         this.__internal__targetStatus = null;
+        this.__internal__maintainMutationMulch();
         this.__internal__harvestAsEfficientAsPossible();
         this.__internal__tryToUnlockNewSpots();
 
@@ -582,6 +600,7 @@ class AutomationFarm
                 this.__internal__equipOakItemIfNeeded();
                 this.__internal__applyDedicatedLoadout();
                 this.__internal__currentStrategy.action();
+                this.__internal__maintainMutationMulch();
 
                 this.__internal__lastFarmingBerryType = null;
 
@@ -856,6 +875,129 @@ class AutomationFarm
             ...(required != null && (canUpdate || App.game.oakItems.itemList[required]?.isActive) ? [required] : []),
             OakItemType.Sprayduck, OakItemType.Sprinklotad, OakItemType.Squirtbottle
         ])].filter(item => !forbidden.includes(item));
+    }
+
+
+    // Buy only the units needed for the next application. Use real shop items and
+    // wallet prices, and honor the same currency reserve as Auto Shop.
+    static __internal__buyMutationMulch(mulch, needed)
+    {
+        const farm = App.game.farming;
+        const name = MulchType[mulch];
+        if (needed <= farm.mulchList[mulch]() || Date.now() < (this.__internal__mulchPurchaseRetry.get(mulch) ?? 0))
+            return;
+        const shortage = needed - farm.mulchList[mulch]();
+        const shops = Object.values(TownList)
+            .filter(town => town.isUnlocked() && Automation.Utils.Route.canMoveToRegion(town.region))
+            .flatMap(town => town.content)
+            .filter(shop => Array.isArray(shop.items) && shop.isUnlocked() && shop.isVisible());
+        if (typeof pokeMartShop !== "undefined" && typeof ShopHandler !== "undefined" && ShopHandler.farmShortcutVisible?.())
+            shops.push(pokeMartShop);
+        const item = shops.flatMap(shop => shop.items)
+            .filter(item => item.name === name && item.isAvailable() && !item.isSoldOut())
+            .sort((a, b) => a.totalPrice(1) - b.totalPrice(1))[0];
+        if (!item)
+        {
+            this.__internal__mulchPurchaseRetry.set(mulch, Date.now() + 30000);
+            return;
+        }
+        const reserve = Math.max(0, Number(Automation.Utils.LocalStorage.getValue(`Shop-${item.currency}-MinPlayerCurrency`) ?? 0) || 0);
+        const maxPriceSetting = Automation.Utils.LocalStorage.getValue(`Shop-${name}-MaxBuyUnitPrice`);
+        const maxPrice = maxPriceSetting == null ? Infinity : Number(maxPriceSetting);
+        const budget = App.game.wallet.currencies[item.currency]() - reserve;
+        const amountLimit = Math.min(shortage, item.maxAmount);
+        let count = 0;
+        // Mulch price can increase with each purchase. Never overdraw the reserve.
+        for (let n = 1; n <= amountLimit; n++)
+        {
+            const price = item.totalPrice(n);
+            const marginalPrice = price - (n === 1 ? 0 : item.totalPrice(n - 1));
+            if (!Number.isFinite(price) || price > budget || marginalPrice > maxPrice) break;
+            count = n;
+        }
+        if (count > 0) item.buy(count);
+        if (count < shortage) this.__internal__mulchPurchaseRetry.set(mulch, Date.now() + 30000);
+    }
+
+    static __internal__maintainMutationMulch()
+    {
+        const strategy = this.__internal__currentStrategy;
+        if (Automation.Utils.LocalStorage.getValue(this.Settings.UseMutationMulch) !== "true"
+            || this.ForcePlantBerriesAsked != null || !strategy?.mutationPattern
+            || strategy.harvestStrategy === this.__internal__harvestTimingType.LetTheBerryDie
+            || strategy.berryToUnlock === BerryType.Starf || !strategy.isNeeded()
+            || (this.__internal__getTargetBerry() < 0 && Automation.Utils.LocalStorage.getValue(this.Settings.FocusOnUnlocks) !== "true"))
+            return;
+
+        const farm = App.game.farming;
+        const target = strategy.berryToUnlock;
+        const expected = new Map();
+        for (const [id, indexes] of Object.entries(strategy.mutationPattern))
+            for (const index of indexes) expected.set(index, Number(id));
+        const mutations = farm.mutations.filter(m => m.mutatedBerry === target && m.unlocked);
+        if (!mutations.length) return;
+
+        // The engine determines which plots actually qualify, including occupied
+        // evolution plots, neighbor counts, flavor, growth stages and field rules.
+        const eligible = new Set();
+        for (const mutation of mutations)
+            for (const index of mutation.getMutationPlots())
+                if (mutation.getTotalMutationChance(index) > 0) eligible.add(index);
+
+        const usable = (plot) => plot.isUnlocked && !plot.isSafeLocked;
+        const parent = (index, plot) => !plot.isEmpty() && plot.berry === expected.get(index);
+        const canApply = (plot, type) => plot.mulch === MulchType.None
+            || (plot.mulch === type && plot.mulchTimeLeft * farm.getMulchDurationMultiplier() <= 12);
+
+        // If an entire mature layout cannot produce the target, do not keep an
+        // invalid layout frozen indefinitely. Let it cycle and attempt again.
+        const stillGrowing = [...expected].some(([i, berry]) => {
+            const p = farm.plotList[i];
+            return usable(p) && (p.isEmpty() || (p.berry === berry && p.stage() < PlotStage.Berry));
+        });
+        const freeze = [];
+        const surprise = [];
+        const freezeType = MulchType.Freeze_Mulch;
+        const surpriseType = MulchType.Surprise_Mulch;
+        const duration = GameConstants.MULCH_USE_TIME * farm.getMulchDurationMultiplier();
+
+        // Evolution plots cannot hold both mulches. Preserve a portion of the
+        // eligible plants and use Surprise on the rest; empty targets always
+        // get Surprise. This keeps a living mutation setup across cycles.
+        const evolving = [...eligible].filter(i => usable(farm.plotList[i]) && parent(i, farm.plotList[i])).sort((a, b) => a - b);
+        const preserved = new Set(evolving.length > 1 ? evolving.filter((_, i) => i % 2 === 0) : []);
+
+        for (const [index, plot] of farm.plotList.entries())
+        {
+            if (!usable(plot)) continue;
+            const isParent = parent(index, plot);
+            const isTargetPlot = eligible.has(index) && (plot.isEmpty() || isParent);
+            const ripeParent = isParent && plot.stage() === PlotStage.Berry;
+            if (isTargetPlot && plot.mulch !== freezeType && !preserved.has(index) && (!ripeParent || plot.mulch === surpriseType
+                || (plot.mulch === MulchType.None && this.__internal__getTimeUntilStage(plot, PlotStage.Berry) > duration + 15)))
+            {
+                // Do not renew Surprise on a ripe evolving plant if it would
+                // outlast that plant. The next cycle can freeze it instead.
+                if (canApply(plot, surpriseType) && (!ripeParent
+                    || this.__internal__getTimeUntilStage(plot, PlotStage.Berry) > duration + 15))
+                    surprise.push(index);
+                continue;
+            }
+            if (ripeParent && (stillGrowing || eligible.size > 0) && canApply(plot, freezeType))
+                freeze.push(index);
+        }
+
+        // Freeze first so the mutation layout survives even with a limited budget.
+        for (const [type, indexes] of [[freezeType, freeze], [surpriseType, surprise]])
+        {
+            if (!indexes.length) continue;
+            this.__internal__buyMutationMulch(type, indexes.length);
+            for (const index of indexes)
+            {
+                if (!farm.hasMulch(type)) break;
+                farm.addMulch(index, type, 1);
+            }
+        }
     }
 
     static __internal__applyBoostMulch(berryType)
